@@ -291,6 +291,24 @@ def test_add_output_concentration_mean_and_grensvlak(monkeypatch):
     np.testing.assert_array_equal(ctop.values, conc.isel(layer=0).values)
 
 
+def test_add_output_concentration_mean_excludes_missing_layers(monkeypatch):
+    """Only layers with a concentration contribute thickness at each cell and time."""
+    ds, time = _output_ds()
+    layer = ds.layer.values
+    conc = _da([0.0, 300.0, 900.0], time, layer)
+    conc[0, 1, 0] = np.nan
+    conc[1, 2, 0] = np.nan
+    conc[0, :, 1] = np.nan
+    _patch_loaders(monkeypatch, _da([1.0, 1.0, 1.0], time, layer), conc)
+
+    ds, _ = pp.add_output_to_ds(ds, "ws", "test")
+
+    # The zero-concentration layer still counts. Cell 0 has 12 m of data, then 8 m.
+    expected = [[900 * 8 / 12, np.nan], [300 * 4 / 8, (300 * 4 + 900 * 8) / 16]]
+    np.testing.assert_array_equal(ds["concentration_mean"].values, expected)
+    np.testing.assert_array_equal(ds["dconcentration_mean"].values, [[0.0, np.nan], [-450.0, np.nan]])
+
+
 def test_add_output_without_transport_skips_the_ucn(monkeypatch):
     """``transport=False`` returns ``ctop=None`` and never reads the transport output."""
     ds, time = _output_ds()
