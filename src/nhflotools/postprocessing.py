@@ -134,7 +134,8 @@ def add_output_to_ds(ds, ws, model_name, *, transport=True, thresholds=(1000.0, 
     Adds ``head`` and ``head_filled`` and, when ``transport``, ``concentration``,
     ``conc_filled``, ``freshwater_head``, ``grensvlak_zoet``/``grensvlak_brak`` (from
     ``thresholds``), ``thickness``, ``concentration_mean`` and ``dconcentration_mean``
-    (change vs. the first time step).
+    (change vs. the first time step). The thickness-weighted mean excludes layers
+    with missing concentrations at each cell and time step.
 
     Parameters
     ----------
@@ -179,7 +180,7 @@ def add_output_to_ds(ds, ws, model_name, *, transport=True, thresholds=(1000.0, 
     ds["grensvlak_brak"] = interface_elevation(ds, ds["conc_filled"], threshold_brakkish)
 
     ds["thickness"] = nlmod.dims.calculate_thickness(ds)
-    concentration_mean = (ds["concentration"] * ds["thickness"]).sum(dim="layer") / ds["thickness"].sum(dim="layer")
+    concentration_mean = ds["concentration"].weighted(ds["thickness"].fillna(0)).mean(dim="layer")
     ds["concentration_mean"] = concentration_mean
     ds["dconcentration_mean"] = concentration_mean - concentration_mean.isel(time=0)
 
