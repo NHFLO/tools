@@ -1,5 +1,7 @@
 """Functions for handling major surface waters in NHFLO."""
 
+from numbers import Real
+
 import nlmod
 import numpy as np
 import xarray as xr
@@ -70,9 +72,9 @@ def chd_ghb_from_major_surface_waters(ds, gwf, sea_stage=0.0, da_name="rws_oppwa
         Dataset with model grid
     gwf : flopy ModflowGwf
         groundwaterflow object.
-    sea_stage : float or list, optional
-        Sea stage. A float imposes a constant sea stage (CHD head); a list of
-        (time, stage) tuples is wired as a linearly-interpolated time series.
+    sea_stage : real number or list, optional
+        A real number sets a constant sea stage (CHD head). A list of
+        (time, stage) tuples defines a linearly interpolated time series.
         By default 0.0.
     da_name : str, optional
         Name of the dataarray, by default "rws_oppwater"
@@ -99,13 +101,12 @@ def chd_ghb_from_major_surface_waters(ds, gwf, sea_stage=0.0, da_name="rws_oppwa
         pname="ghb1",
     )
 
-    if isinstance(sea_stage, float):
-        ts_sea_val = sea_stage
+    if isinstance(sea_stage, Real):
         chd = nlmod.gwf.chd(
             ds,
             gwf,
             mask="northsea",
-            head=ts_sea_val,
+            head=float(sea_stage),
             auxiliary=SEA_CHLORIDE_MG_L,
             filename=f"{ds.model_name}.chd_sea",
             pname="chd",

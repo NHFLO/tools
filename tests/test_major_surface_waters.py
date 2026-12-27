@@ -192,6 +192,17 @@ def test_chd_ghb_float_branch_masks_layers_and_disjointness(tmp_path):
     assert ts_sea is None
 
 
+@pytest.mark.parametrize("sea_stage", [0, np.int64(1), np.float32(0.25)])
+def test_chd_scalar_sea_stage(tmp_path, sea_stage):
+    """Real numeric scalars define a constant head without a time series."""
+    ds, gwf = _sea_and_lake_ds(tmp_path)
+    _ghb, chd, ts_sea = chd_ghb_from_major_surface_waters(ds, gwf, sea_stage=sea_stage)
+
+    heads = chd.stress_period_data.get_data(0)["head"]
+    np.testing.assert_array_equal(heads, [float(sea_stage)] * int(ds["northsea"].sum()))
+    assert ts_sea is None
+
+
 def test_chd_time_series_branch_wiring(tmp_path):
     """A list sea_stage wires a linear time series named ``sea_stage`` into the CHD."""
     ds, gwf = _sea_and_lake_ds(tmp_path)
