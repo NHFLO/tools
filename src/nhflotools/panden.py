@@ -1,3 +1,5 @@
+"""Represent PWN infiltration ponds as a MODFLOW river package."""
+
 import logging
 import os
 
@@ -64,12 +66,22 @@ def riv_from_oppervlakte_pwn(ds, gwf, data_path_panden):
         RIV package, or None when no data intersects the model extent. As a side effect
         ``ds['panden_coverage']`` is set: the panden-covered fraction of each cell, used by
         :func:`nhflotools.lakes.recharge_pond_mask` for the fractional recharge mask.
+
+    Raises
+    ------
+    ValueError
+        If this function has already attached a panden RIV package to the same in-memory
+        model. Build a fresh model before adding the ponds again.
     """
     panden_shp = get_oppervlakte_pwn_shapes(data_path_panden=data_path_panden)
     rivdata = nlmod.grid.gdf_to_grid(panden_shp, ds)
     if rivdata.empty:
         logger.warning("No RIV data found within the provided extent.")
         return None
+
+    if any(getattr(pkg, "nhflotools_panden", False) for pkg in gwf.packagelist):
+        msg = "This model already has a panden RIV package. Adding another could double the pond conductance."
+        raise ValueError(msg)
 
     piece_area = rivdata.groupby("cellid")["area"].sum()
     coverage = xr.zeros_like(ds["area"], dtype=float)
@@ -100,6 +112,8 @@ def riv_from_oppervlakte_pwn(ds, gwf, data_path_panden):
         stress_period_data={0: riv_spd},
         save_flows=True,
     )
+    # Mark only this package. Other RIVs can coexist, and FloPy assigns a new name on each call.
+    riv.nhflotools_panden = True
     # Register with SSM so the RIV CONCENTRATION aux is used as the source concentration.
     if ds.transport:
         ssm_sources = list(ds.attrs.get("ssm_sources", []))
