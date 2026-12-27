@@ -51,7 +51,8 @@ def _reclist(drn):
     return sorted((int(r[0][0]), int(r[0][1]), float(r[1]), float(r[2])) for r in drn.stress_period_data.get_data(0))
 
 
-def test_drn_partition_over_polder_land_and_sea(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sea_covered", [False, True])
+def test_drn_partition_over_polder_land_and_sea(tmp_path, monkeypatch, sea_covered):
     """Polder cells, uncovered land, sea cells and blocked layers each land in the right bin.
 
     Regression for the zero-initialised conductance array, which gave uncovered land
@@ -68,13 +69,17 @@ def test_drn_partition_over_polder_land_and_sea(tmp_path, monkeypatch):
     ds["ahn"] = xr.DataArray(np.array([0.0, 4.25, 1.0, 2.5]), dims="icell2d")
     ds["northsea"] = xr.DataArray(np.array([0, 0, 1, 0]), dims="icell2d")
 
-    gdf = make_gdf([cell_polygon(ds, 0)], summer_stage=1.0, winter_stage=3.0)
+    # A coastal cell can intersect both a level area and a North Sea constant head.
+    polygons = [cell_polygon(ds, 0)]
+    if sea_covered:
+        polygons.append(cell_polygon(ds, 2))
+    gdf = make_gdf(polygons, summer_stage=1.0, winter_stage=3.0)
     _patch_download(monkeypatch, gdf)
 
     drn = drn_from_waterboard_data(ds, gwf, cbot=cbot)
 
-    # cell 0 covered -> mean(1.0, 3.0); cells 1-3 uncovered -> ahn.
-    np.testing.assert_array_equal(ds["drn_elev"].values, [2.0, 4.25, 1.0, 2.5])
+    # Covered cells keep the mean stage, even where the drain is excluded.
+    np.testing.assert_array_equal(ds["drn_elev"].values, [2.0, 4.25, 2.0 if sea_covered else 1.0, 2.5])
     # Every non-sea cell gets area/cbot, whether or not a polder polygon covers it.
     np.testing.assert_array_equal(ds["drn_cond"].values, [CELL_AREA / cbot, CELL_AREA / cbot, np.nan, CELL_AREA / cbot])
     # The historical failure mode was a *zero* fallback conductance, not a NaN one.

@@ -85,9 +85,10 @@ def drn_from_waterboard_data(ds, gwf, wb="Hollands Noorderkwartier", cbot=1.0, e
     drn_cond = xr.full_like(ds.top, np.nan)
     drn_cond.loc[{"icell2d": celldata.index}] = celldata.cond.values
     fallback_mask = drn_cond.isnull() & ds["ahn"].notnull()
-    if "northsea" in ds:
-        fallback_mask &= ds["northsea"] == 0
     drn_cond = xr.where(fallback_mask, ds.area / cbot, drn_cond)
+    if "northsea" in ds:
+        # Neither level-area nor fallback drains belong on sea constant-head cells.
+        drn_cond = drn_cond.where(ds["northsea"] == 0)
     ds["drn_elev"] = drn_elev
     ds["drn_cond"] = drn_cond
 
