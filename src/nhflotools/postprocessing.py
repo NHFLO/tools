@@ -187,7 +187,11 @@ def add_output_to_ds(ds, ws, model_name, *, transport=True, thresholds=(1000.0, 
 
 
 def _save(fig, figdir, name):
-    fig.savefig(os.path.join(figdir, name), bbox_inches="tight", dpi=150)
+    """Save a result map and release its figure even if writing the PNG fails."""
+    try:
+        fig.savefig(os.path.join(figdir, name), bbox_inches="tight", dpi=150)
+    finally:
+        plt.close(fig)
 
 
 def plot_result_maps(ds, ctop, figdir, *, iper=-1, ilay=0):
@@ -268,4 +272,3 @@ def plot_result_maps(ds, ctop, figdir, *, iper=-1, ilay=0):
         ax.set_xlabel("X [km RD]")
         ax.set_ylabel("Y [km RD]")
         _save(f, figdir, f"grensvlak_{gv}_t{iper}.png")
-        plt.close(f)

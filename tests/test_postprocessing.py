@@ -9,6 +9,7 @@ remaining tests cover the budget guard against a real MODFLOW listing, the deriv
 
 from unittest import mock
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -350,8 +351,26 @@ def _plot_ds(*, transport, drn):
 def test_plot_result_maps_filenames(tmp_path, transport, drn, expected):
     """Exactly the expected figures are written, with iper=-1 normalised against nper=3."""
     ds, ctop = _plot_ds(transport=transport, drn=drn)
+    caller_figure = plt.figure()
+    open_figures = plt.get_fignums()
     # named seam: add_background_map fetches contextily tiles, the module's only network call
     with mock.patch.object(pp.nlmod.plot, "add_background_map"):
         pp.plot_result_maps(ds, ctop, str(tmp_path))
 
     assert {p.name for p in tmp_path.iterdir()} == expected
+    assert plt.get_fignums() == open_figures
+    assert plt.figure(caller_figure.number) is caller_figure
+
+
+def test_plot_result_maps_closes_figure_on_save_error(tmp_path):
+    """A failed write propagates the error without leaving the map open."""
+    ds, ctop = _plot_ds(transport=False, drn=False)
+    open_figures = plt.get_fignums()
+    with (
+        mock.patch.object(pp.nlmod.plot, "add_background_map"),
+        mock.patch.object(plt.Figure, "savefig", side_effect=OSError("disk full")),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        pp.plot_result_maps(ds, ctop, str(tmp_path))
+
+    assert plt.get_fignums() == open_figures
