@@ -1,15 +1,14 @@
 """Regional polder drainage (HHNK peilgebieden) as a MODFLOW 6 DRN package."""
 
-import itertools
-from collections import Counter, defaultdict
-
 import nlmod
 import numpy as np
 import scipy.interpolate as si
 import xarray as xr
 
 
-def drn_from_waterboard_data(ds, gwf, wb="Hollands Noorderkwartier", cbot=1.0, exclude=None):
+def drn_from_waterboard_data(
+    ds, gwf, wb="Hollands Noorderkwartier", cbot=1.0, exclude=None, *, level_areas=None, cachedir=None
+):
     """Create DRN package from waterboard data.
 
     Het oppervlaktewater in de polders is vlakdekkend geschematiseerd op basis van
@@ -41,24 +40,36 @@ def drn_from_waterboard_data(ds, gwf, wb="Hollands Noorderkwartier", cbot=1.0, e
         ``cond > 0``) — and only drains the land share elsewhere. The default None applies
         no exclusion and is fully backward-compatible. Used to hand carved lake cells over
         to a dedicated stage boundary and to keep open water out of the drained area.
+    level_areas : geopandas.GeoDataFrame or None, optional
+        Supply polygons in a ``geometry`` column in the model CRS with ``summer_stage``
+        and ``winter_stage`` in m NAP. This skips the download and ignores ``wb`` and
+        ``cachedir``, even for an empty frame.
+    cachedir : str or path-like or None, optional
+        Existing trusted directory for nlmod's pickle cache of downloaded level areas.
+        Use a separate directory per model. A cache miss can trigger a download.
+        For guaranteed offline use, pass ``level_areas``. By default no cache is used.
 
     Returns
     -------
     flopy.mf6.ModflowGwfdrn or None
         DRN package, or None when no level-area data intersects the model extent.
     """
-    gdf = nlmod.read.waterboard.download_data(wb=wb, data_kind="level_areas", extent=ds.extent, verify=False)
+    if level_areas is None:
+        level_areas = nlmod.read.waterboard.download_data(
+            wb=wb, data_kind="level_areas", extent=ds.extent, cachedir=cachedir, cachename="polder_level_areas"
+        )
+    elif not level_areas.empty and gwf.modelgrid.crs is not None and level_areas.crs != gwf.modelgrid.crs:
+        msg = "The level areas must use the model grid CRS."
+        raise ValueError(msg)
 
-    if gdf.empty:
+    if level_areas.empty:
         return None
 
-    # Rename duplicate indices
-    counts = Counter(gdf.index)
-    suffix_counter = defaultdict(lambda: itertools.count(1))
-    index2 = [elem if counts[elem] == 1 else elem + f"_{next(suffix_counter[elem])}" for elem in gdf.index]
-    gdf.index = index2
-
-    gdf_grid = nlmod.grid.gdf_to_grid(gdf.loc[:, ["summer_stage", "winter_stage", "geometry"]], gwf)
+    # Only the grid intersection needs unique indices. Keep the caller's frame intact.
+    gdf = level_areas.loc[:, ["summer_stage", "winter_stage", "geometry"]].reset_index(drop=True)
+    gdf_grid = nlmod.grid.gdf_to_grid(gdf, gwf)
+    if gdf_grid.empty:
+        return None
     fields_methods = {
         "summer_stage": "area_weighted",
         "winter_stage": "area_weighted",
