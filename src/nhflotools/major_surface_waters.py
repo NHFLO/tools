@@ -79,12 +79,13 @@ def chd_ghb_from_major_surface_waters(ds, gwf, sea_stage=0.0, da_name="rws_oppwa
 
     Returns
     -------
-    flopy.mf6.ModflowGwfghb
+    flopy.mf6.ModflowGwfghb or None
         GHB package
-    flopy.mf6.ModflowGwfchd
+    flopy.mf6.ModflowGwfchd or None
         CHD package
-    flopy.mf6.ModflowGwfts or None
-        Time series package for sea stage
+    flopy.mf6.ModflowUtlts or None
+        Sea stage time series attached to the CHD package, or ``None`` for
+        a constant sea stage or when no CHD package is created.
     """
     ds["sfw_stage"] = xr.where(ds["northsea"] == 0, ds[f"{da_name}_stage"], np.nan)
     ds["sfw_cond"] = xr.where(ds["northsea"] == 0, ds[f"{da_name}_cond"], 0.0)
@@ -126,10 +127,11 @@ def chd_ghb_from_major_surface_waters(ds, gwf, sea_stage=0.0, da_name="rws_oppwa
             # If all values are outside active grid cells
             ts_sea = None
         else:
-            ts_sea = chd.ts.initialize(
+            chd.ts.initialize(
                 filename="sea_lvl.ts",
                 time_series_namerecord="sea_stage",
                 interpolation_methodrecord="linear",
                 timeseries=sea_stage,
             )
+            ts_sea = chd.ts[0]
     return ghb, chd, ts_sea

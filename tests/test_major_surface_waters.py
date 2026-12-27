@@ -1,5 +1,6 @@
 """Tests for :mod:`nhflotools.major_surface_waters` (RWS sea/lake CHD + GHB)."""
 
+import flopy
 import nlmod
 import numpy as np
 import pytest
@@ -197,16 +198,18 @@ def test_chd_time_series_branch_wiring(tmp_path):
     ds, gwf = _sea_and_lake_ds(tmp_path)
     series = [(0.0, 0.25), (365.0, 0.5)]
 
-    _ghb, chd, _ts_sea = chd_ghb_from_major_surface_waters(ds, gwf, sea_stage=series)
+    _ghb, chd, ts_sea = chd_ghb_from_major_surface_waters(ds, gwf, sea_stage=series)
 
     chd_rec = chd.stress_period_data.get_data(0)
     # One record per active sea cell, each head the literal time-series name, not a number.
     n_sea = int(ds["northsea"].sum())
     assert list(chd_rec["head"]) == ["sea_stage"] * n_sea
-    assert chd.ts.time_series_namerecord.get_data().tolist() == [("sea_stage",)]
-    assert chd.ts.interpolation_methodrecord.get_data().tolist() == [("linear",)]
+    assert isinstance(ts_sea, flopy.mf6.ModflowUtlts)
+    assert ts_sea is chd.ts[0]
+    assert ts_sea.time_series_namerecord.get_data().tolist() == [("sea_stage",)]
+    assert ts_sea.interpolation_methodrecord.get_data().tolist() == [("linear",)]
     np.testing.assert_array_equal(
-        np.array(chd.ts.timeseries.get_data().tolist()),
+        np.array(ts_sea.timeseries.get_data().tolist()),
         np.array(series),
     )
 
