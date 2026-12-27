@@ -146,6 +146,33 @@ def resample_well_flows(flows, ds):
     return means
 
 
+def _tata_model_xy(ds, x, y):
+    """Convert world coordinates for comparisons with the model extent and cell centers."""
+    if ds.attrs.get("angrot", 0.0):
+        return nlmod.grid.get_affine_world_to_mod(ds) @ (x, y)
+    return x, y
+
+
+def _read_tata_wells(directory, filename, ds):
+    """Allocate rates over the original file before filtering to usable model wells."""
+    wells = gpd.read_file(os.path.join(directory, filename), driver="GeoJSON")
+    wells["x"] = wells.geometry.x
+    wells["y"] = wells.geometry.y
+    wells["Q"] = -pd.to_numeric(wells["Q_m3/d"], errors="coerce") / len(wells)
+    wells["CONCENTRATION"] = 0.0
+
+    xmin, xmax, ymin, ymax = np.asarray(ds.extent)
+    x, y = _tata_model_xy(ds, wells["x"], wells["y"])
+    # Allow for roundoff when transforming RD coordinates on the grid boundary.
+    tol = 1e-9 if ds.attrs.get("angrot", 0.0) else 0.0
+    wells = wells.loc[x.between(xmin - tol, xmax + tol) & y.between(ymin - tol, ymax + tol)]
+    valid = np.isfinite(wells["Q"]) & (wells["Q"] != 0)
+    n_dropped = len(wells) - int(valid.sum())
+    if n_dropped:
+        logger.warning("Dropping %d wells with non-finite or zero Q from %s.", n_dropped, filename)
+    return wells.loc[valid].copy()
+
+
 def get_wells_tata_dataframes(
     data_path_wells_tata,
     ds,
@@ -160,7 +187,7 @@ def get_wells_tata_dataframes(
     data_path_wells_tata : str or path-like
         Path to the Tata wells data directory.
     ds : xarray.Dataset
-        Model dataset with ``x``, ``y``, ``top``, ``botm``, ``kh``, and
+        Model dataset with ``extent``, ``x``, ``y``, ``top``, ``botm``, ``kh``, and
         ``chloride`` data. ``thickness`` is added to this dataset, matching the
         original modelscript behavior.
     kd_zoet_layer : float, optional
@@ -175,35 +202,37 @@ def get_wells_tata_dataframes(
     tuple of gpd.GeoDataFrame
         Saltwater and freshwater Tata well GeoDataFrames. Both include ``x``,
         ``y``, ``Q``, and ``CONCENTRATION``. Freshwater wells also include
-        vertically aligned ``top`` and ``botm`` screen elevations.
+        vertically aligned ``top`` and ``botm`` screen elevations. Rates are divided
+        by the original well count per file. Wells outside the model extent,
+        with non-finite or zero rates, or without a qualifying freshwater
+        screen layer are omitted without redistributing their rates. On rotated
+        grids, the returned coordinates remain in the original world coordinate system.
     """
-    gdf_tata_zout = gpd.read_file(
-        os.path.join(data_path_wells_tata, "tata_zoutwaterbronnen.geojson"),
-        driver="GeoJSON",
-    )
-    gdf_tata_zout["x"] = gdf_tata_zout["geometry"].x
-    gdf_tata_zout["y"] = gdf_tata_zout["geometry"].y
-    gdf_tata_zout["Q"] = -gdf_tata_zout["Q_m3/d"] / len(gdf_tata_zout)
-    gdf_tata_zout["CONCENTRATION"] = 0.0
+    gdf_tata_zout = _read_tata_wells(data_path_wells_tata, "tata_zoutwaterbronnen.geojson", ds)
 
     ds["thickness"] = nlmod.dims.calculate_thickness(ds)
     kd = ds["kh"] * ds["thickness"]
 
-    gdf_tata_zoet = gpd.read_file(
-        os.path.join(data_path_wells_tata, "tata_zoetwaterbronnen.geojson"),
-        driver="GeoJSON",
-    )
-    gdf_tata_zoet["x"] = gdf_tata_zoet["geometry"].x
-    gdf_tata_zoet["y"] = gdf_tata_zoet["geometry"].y
-    gdf_tata_zoet["Q"] = -gdf_tata_zoet["Q_m3/d"] / len(gdf_tata_zoet)
-    gdf_tata_zoet["CONCENTRATION"] = 0.0
-
+    gdf_tata_zoet = _read_tata_wells(data_path_wells_tata, "tata_zoetwaterbronnen.geojson", ds)
     gdf_tata_zoet["botm"] = np.nan
     gdf_tata_zoet["top"] = np.nan
 
+    unplaced = []
     for name, row in gdf_tata_zoet.iterrows():
-        inearest = np.sqrt((ds.x - row["x"]) ** 2 + (ds.y - row["y"]) ** 2).argmin(dim="icell2d")
-        lay = np.where(kd.isel(icell2d=inearest) > kd_zoet_layer)[0][0]
+        x, y = _tata_model_xy(ds, row["x"], row["y"])
+        inearest = np.sqrt((ds.x - x) ** 2 + (ds.y - y) ** 2).argmin(dim="icell2d")
+        layers = np.flatnonzero(kd.isel(icell2d=inearest) > kd_zoet_layer)
+        if not layers.size:
+            logger.warning(
+                "Skipping Tata freshwater well %s at (%s, %s): no layer with kh * thickness > %s m2/d.",
+                row.get("Name", name),
+                row["x"],
+                row["y"],
+                kd_zoet_layer,
+            )
+            unplaced.append(name)
+            continue
+        lay = layers[0]
         cl = ds["chloride"].isel(icell2d=inearest)[lay]
 
         if cl > cl_max_zoet_layer:
@@ -218,4 +247,4 @@ def get_wells_tata_dataframes(
         else:
             gdf_tata_zoet.loc[name, "top"] = ds["botm"].isel(icell2d=inearest)[lay - 1] - 0.001
 
-    return gdf_tata_zout, gdf_tata_zoet
+    return gdf_tata_zout, gdf_tata_zoet.drop(index=unplaced)
