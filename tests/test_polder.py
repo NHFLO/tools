@@ -1,11 +1,9 @@
 """Tests for nhflotools.polder.drn_from_waterboard_data.
 
-Only the download is faked (``nlmod.read.waterboard.download_data`` hits a live, uncached
-and flaky HHNK ArcGIS REST service at polder.py:40); the grid intersection, the
-area-weighted aggregation, the nearest-neighbour stage fill and the flopy DRN package are
-all built for real.
+The tests use synthetic level areas and no live HHNK requests. The grid intersection,
+area-weighted aggregation, nearest-neighbour stage fill and flopy DRN package are real.
 
-Note on conductance: polder.py:59 deliberately reads the FULL cell area, not the
+Note on conductance: polder.py deliberately reads the FULL cell area, not the
 intersected area (issue #51), so nothing here asserts an intersected-area conductance.
 
 The polder DRN also gains an optional ``exclude`` mask so carved lake cells can be handed
@@ -121,6 +119,70 @@ def test_drn_empty_download_returns_none_and_leaves_ds_untouched(gwf_disv, monke
     assert "drn_cond" not in ds
     # The download must be scoped to the model, not to the whole waterboard.
     assert calls["extent"] == ds.extent
+    assert calls.get("verify", True) is not False
+
+
+def test_drn_supplied_level_areas_skip_download(tmp_path, monkeypatch):
+    """Local and downloaded inputs give the same drains without editing the caller's index."""
+    ds, gwf = make_gwf_disv(make_rect_vertex_ds(), tmp_path)
+    ds["ahn"] = xr.zeros_like(ds.top)
+    areas = make_gdf([cell_polygon(ds, 0), cell_polygon(ds, 1)], summer_stage=[2.0, 4.0], winter_stage=6.0)
+    areas.index = [7, 7]
+    original = areas.copy()
+    calls = _patch_download(monkeypatch, areas.copy())
+
+    local = drn_from_waterboard_data(ds, gwf, level_areas=areas)
+    assert not calls
+    assert areas.equals(original)
+    assert _reclist(local)[:2] == [(0, 0, 4.0, CELL_AREA), (0, 1, 5.0, CELL_AREA)]
+
+    ds, gwf = make_gwf_disv(make_rect_vertex_ds(), tmp_path)
+    ds["ahn"] = xr.zeros_like(ds.top)
+    assert _reclist(drn_from_waterboard_data(ds, gwf)) == _reclist(local)
+
+
+@pytest.mark.parametrize("polygons", [[], [box(500, 500, 600, 600)]])
+def test_drn_no_local_overlap(gwf_disv, monkeypatch, polygons):
+    """Empty or disjoint input must not trigger a fallback download or create drains."""
+    ds, gwf = gwf_disv
+    areas = make_gdf(polygons, summer_stage=1.0, winter_stage=2.0)
+    calls = _patch_download(monkeypatch, areas)
+    assert drn_from_waterboard_data(ds, gwf, level_areas=areas) is None
+    assert not calls
+    assert "drn_cond" not in ds
+
+
+def test_drn_invalid_local_input_never_downloads(gwf_disv, monkeypatch):
+    """Report a mismatched CRS or missing stage column without fetching a replacement."""
+    ds, gwf = gwf_disv
+    gwf.modelgrid.crs = "EPSG:28992"
+    areas = make_gdf([cell_polygon(ds, 0)], summer_stage=1.0)
+    calls = _patch_download(monkeypatch, areas)
+
+    with pytest.raises(ValueError, match="CRS"):
+        drn_from_waterboard_data(ds, gwf, level_areas=areas.to_crs("EPSG:4326"))
+    with pytest.raises(KeyError, match="winter_stage"):
+        drn_from_waterboard_data(ds, gwf, level_areas=areas)
+    assert not calls
+
+
+def test_drn_reuses_cached_level_areas(tmp_path, monkeypatch):
+    """A warm cache skips the ArcGIS request until the model extent changes."""
+    services = nlmod.read.waterboard.webservices
+    calls = []
+
+    def _download(_url, _layer, extent, **_kwargs):
+        calls.append(extent)
+        return make_gdf([box(0, 100, 100, 200)], CODE="A", ZOMER=1.0, WINTER=3.0)
+
+    monkeypatch.setattr(services, "get_temporary_certificate", lambda _url: "test-bundle.pem")
+    monkeypatch.setattr(services, "arcrest", _download)
+    for nx in (2, 2, 3):
+        ds, gwf = make_gwf_disv(make_rect_vertex_ds(nx=nx), tmp_path)
+        ds["ahn"] = xr.zeros_like(ds.top)
+        drn = drn_from_waterboard_data(ds, gwf, cachedir=tmp_path)
+        assert _reclist(drn)[0] == (0, 0, 2.0, CELL_AREA)
+    assert calls == [[0, 200, 0, 200], [0, 300, 0, 200]]
 
 
 def test_drn_duplicate_download_index_is_deduplicated(gwf_disv, monkeypatch):
