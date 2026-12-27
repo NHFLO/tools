@@ -146,7 +146,14 @@ def resample_well_flows(flows, ds):
     return means
 
 
-def _read_tata_wells(directory, filename, extent):
+def _tata_model_xy(ds, x, y):
+    """Convert world coordinates for comparisons with the model extent and cell centers."""
+    if ds.attrs.get("angrot", 0.0):
+        return nlmod.grid.get_affine_world_to_mod(ds) @ (x, y)
+    return x, y
+
+
+def _read_tata_wells(directory, filename, ds):
     """Allocate rates over the original file before filtering to usable model wells."""
     wells = gpd.read_file(os.path.join(directory, filename), driver="GeoJSON")
     wells["x"] = wells.geometry.x
@@ -154,8 +161,11 @@ def _read_tata_wells(directory, filename, extent):
     wells["Q"] = -pd.to_numeric(wells["Q_m3/d"], errors="coerce") / len(wells)
     wells["CONCENTRATION"] = 0.0
 
-    xmin, xmax, ymin, ymax = np.asarray(extent)
-    wells = wells.loc[wells["x"].between(xmin, xmax) & wells["y"].between(ymin, ymax)]
+    xmin, xmax, ymin, ymax = np.asarray(ds.extent)
+    x, y = _tata_model_xy(ds, wells["x"], wells["y"])
+    # Allow for roundoff when transforming RD coordinates on the grid boundary.
+    tol = 1e-9 if ds.attrs.get("angrot", 0.0) else 0.0
+    wells = wells.loc[x.between(xmin - tol, xmax + tol) & y.between(ymin - tol, ymax + tol)]
     valid = np.isfinite(wells["Q"]) & (wells["Q"] != 0)
     n_dropped = len(wells) - int(valid.sum())
     if n_dropped:
@@ -195,20 +205,22 @@ def get_wells_tata_dataframes(
         vertically aligned ``top`` and ``botm`` screen elevations. Rates are divided
         by the original well count per file. Wells outside the model extent,
         with non-finite or zero rates, or without a qualifying freshwater
-        screen layer are omitted without redistributing their rates.
+        screen layer are omitted without redistributing their rates. On rotated
+        grids, the returned coordinates remain in the original world coordinate system.
     """
-    gdf_tata_zout = _read_tata_wells(data_path_wells_tata, "tata_zoutwaterbronnen.geojson", ds.extent)
+    gdf_tata_zout = _read_tata_wells(data_path_wells_tata, "tata_zoutwaterbronnen.geojson", ds)
 
     ds["thickness"] = nlmod.dims.calculate_thickness(ds)
     kd = ds["kh"] * ds["thickness"]
 
-    gdf_tata_zoet = _read_tata_wells(data_path_wells_tata, "tata_zoetwaterbronnen.geojson", ds.extent)
+    gdf_tata_zoet = _read_tata_wells(data_path_wells_tata, "tata_zoetwaterbronnen.geojson", ds)
     gdf_tata_zoet["botm"] = np.nan
     gdf_tata_zoet["top"] = np.nan
 
     unplaced = []
     for name, row in gdf_tata_zoet.iterrows():
-        inearest = np.sqrt((ds.x - row["x"]) ** 2 + (ds.y - row["y"]) ** 2).argmin(dim="icell2d")
+        x, y = _tata_model_xy(ds, row["x"], row["y"])
+        inearest = np.sqrt((ds.x - x) ** 2 + (ds.y - y) ** 2).argmin(dim="icell2d")
         layers = np.flatnonzero(kd.isel(icell2d=inearest) > kd_zoet_layer)
         if not layers.size:
             logger.warning(

@@ -352,6 +352,30 @@ def test_tata_filters_extent_before_placement(monkeypatch, tmp_path, caplog):
     assert not caplog.records
 
 
+@pytest.mark.parametrize("angle", [90.0, 150.0])
+def test_tata_uses_model_coordinates_on_rotated_grid(monkeypatch, tmp_path, vertex_ds, angle):
+    """Filter and place in model space, but keep the original well coordinates."""
+    ds = vertex_ds
+    ds.attrs.update(angrot=angle, xorigin=100000.0, yorigin=500000.0)
+    ds["chloride"] = xr.zeros_like(ds["kh"])
+    ds["kh"][0, 0] = 20.0
+    # A boundary point beside cell 0, and a point one millimeter outside.
+    c, s = np.cos(np.deg2rad(angle)), np.sin(np.deg2rad(angle))
+    points = [(100000 + x * c - 150 * s, 500000 + x * s + 150 * c) for x in (0.0, -0.001)]
+    salt_frame = _tata_frame(["inside", "outside"], [1200.0] * 2, points)
+    fresh_frame = _tata_frame(["inside", "outside"], [900.0] * 2, points)
+    _patch_tata_reads(monkeypatch, salt_frame, fresh_frame)
+
+    salt, fresh = well.get_wells_tata_dataframes(tmp_path, ds)
+
+    assert salt["Q"].to_list() == [-600.0]
+    assert fresh["Q"].to_list() == [-450.0]
+    assert fresh.loc[0, "botm"] == -10.0 + 0.001
+    for frame in (salt, fresh):
+        assert (frame.loc[0, "x"], frame.loc[0, "y"]) == points[0]
+        assert frame.geometry.iloc[0] == Point(*points[0])
+
+
 def test_tata_drops_invalid_rates_before_placement(monkeypatch, tmp_path, caplog):
     """Both files drop invalid and zero rates without redistributing flow."""
     salt_frame = _tata_frame(["zero", "nan", "inf", "kept"], [0.0, np.nan, np.inf, -800.0], [(10.0, 0.0)] * 4)
