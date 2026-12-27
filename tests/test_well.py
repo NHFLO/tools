@@ -209,6 +209,7 @@ def test_tata_fresh_wells_use_two_dimensional_nearest_cell(monkeypatch, tmp_path
         x_values=[0.0, 0.0],
         y_values=[0.0, 100.0],
     )
+    ds["extent"] = ("bounds", [-10.0, 10.0, -10.0, 110.0])
 
     _, gdf_tata_zoet = well.get_wells_tata_dataframes(tmp_path, ds)
 
@@ -305,22 +306,70 @@ def test_tata_fresh_wells_use_custom_chloride_threshold(monkeypatch, tmp_path, c
     assert len(warnings) == 1
 
 
-def test_tata_fresh_wells_preserve_no_qualifying_kd_failure(monkeypatch, tmp_path):
-    """Fresh Tata wells keep the original failure mode when no layer qualifies."""
+def test_tata_skips_fresh_well_without_qualifying_layer(monkeypatch, tmp_path, caplog):
+    """A failed screen placement does not change the flow or index of the next well."""
     salt_frame = _tata_frame(["salt-a"], [1200.0], [(10.0, 1.0)])
-    fresh_frame = _tata_frame(["fresh-a"], [900.0], [(1.0, 0.0)])
+    fresh_frame = _tata_frame(["fresh-a", "fresh-b"], [900.0, 900.0], [(1.0, 0.0), (99.0, 0.0)])
     _patch_tata_reads(monkeypatch, salt_frame, fresh_frame)
     _patch_thickness(monkeypatch)
     ds = _tata_dataset(
         kh_values=[
-            [5.0, 5.0],
+            [np.nan, 11.0],
             [10.0, 10.0],
             [9.0, 9.0],
         ],
     )
 
-    with pytest.raises(IndexError):
-        well.get_wells_tata_dataframes(tmp_path, ds)
+    with caplog.at_level("WARNING", logger=well.logger.name):
+        _, fresh = well.get_wells_tata_dataframes(tmp_path, ds)
+
+    assert fresh.index.to_list() == [1]
+    assert fresh["Q"].to_list() == [-450.0]
+    assert fresh.loc[1, "top"] == 20.0 - 0.001
+    assert len(caplog.records) == 1
+    assert "fresh-a" in caplog.text
+    assert "100.0" in caplog.text
+
+
+def test_tata_filters_extent_before_placement(monkeypatch, tmp_path, caplog):
+    """Keep boundary wells and skip outside wells before checking chloride."""
+    salt_frame = _tata_frame(["west", "boundary"], [1200.0, 1200.0], [(-1.0, 0.0), (120.0, 10.0)])
+    fresh_frame = _tata_frame(
+        ["east", "north", "south", "boundary"],
+        [900.0] * 4,
+        [(121.0, 0.0), (100.0, 11.0), (100.0, -11.0), (0.0, -10.0)],
+    )
+    _patch_tata_reads(monkeypatch, salt_frame, fresh_frame)
+    _patch_thickness(monkeypatch)
+    ds = _tata_dataset(kh_values=np.full((3, 2), 11.0), chloride_values=[[500.0, 2000.0]] * 3)
+
+    with caplog.at_level("WARNING", logger=well.logger.name):
+        salt, fresh = well.get_wells_tata_dataframes(tmp_path, ds)
+
+    assert salt["Name"].to_list() == fresh["Name"].to_list() == ["boundary"]
+    assert salt["Q"].to_list() == [-600.0]
+    assert fresh["Q"].to_list() == [-225.0]
+    assert not caplog.records
+
+
+def test_tata_drops_invalid_rates_before_placement(monkeypatch, tmp_path, caplog):
+    """Both files drop invalid and zero rates without redistributing flow."""
+    salt_frame = _tata_frame(["zero", "nan", "inf", "kept"], [0.0, np.nan, np.inf, -800.0], [(10.0, 0.0)] * 4)
+    fresh_frame = _tata_frame(["zero", "nan", "inf"], [0.0, np.nan, -np.inf], [(1.0, 0.0)] * 3)
+    _patch_tata_reads(monkeypatch, salt_frame, fresh_frame)
+    _patch_thickness(monkeypatch)
+    ds = _tata_dataset(kh_values=np.zeros((3, 2)))
+
+    with caplog.at_level("WARNING", logger=well.logger.name):
+        salt, fresh = well.get_wells_tata_dataframes(tmp_path, ds)
+
+    assert salt["Q"].to_list() == [200.0]
+    assert fresh.empty
+    assert {"top", "botm", "Q", "CONCENTRATION"} <= set(fresh)
+    assert caplog.messages == [
+        "Dropping 3 wells with non-finite or zero Q from tata_zoutwaterbronnen.geojson.",
+        "Dropping 3 wells with non-finite or zero Q from tata_zoetwaterbronnen.geojson.",
+    ]
 
 
 # --- get_wells_pwn_dataframe ------------------------------------------------
