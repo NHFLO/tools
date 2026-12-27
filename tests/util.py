@@ -143,7 +143,7 @@ def make_gdf(geometries, crs="EPSG:28992", **columns):
     return gpd.GeoDataFrame(data, geometry=list(geometries), crs=crs)
 
 
-def write_mf6_listing(path, pct_disc, budgetkey="VOLUME BUDGET FOR ENTIRE MODEL"):
+def write_mf6_listing(path, pct_disc, budgetkey="VOLUME BUDGET FOR ENTIRE MODEL", *, cumulative_pct_disc=0.0):
     """Write a minimal MF6 listing file that flopy's Mf6ListBudget can parse.
 
     The layout mirrors a real MF6 listing: a volume budget block with matching IN/OUT
@@ -172,7 +172,7 @@ def write_mf6_listing(path, pct_disc, budgetkey="VOLUME BUDGET FOR ENTIRE MODEL"
 
             IN - OUT =           0.0000            IN - OUT ={inflow - outflow:>17.4f}
 
- PERCENT DISCREPANCY =           0.00     PERCENT DISCREPANCY ={pct_disc:>17.2f}
+ PERCENT DISCREPANCY ={cumulative_pct_disc:>15.2f}     PERCENT DISCREPANCY ={pct_disc:>17.2f}
 
 
   TIME SUMMARY AT END OF TIME STEP    1 IN STRESS PERIOD    1

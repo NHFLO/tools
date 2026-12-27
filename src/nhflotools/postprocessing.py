@@ -21,12 +21,12 @@ logger = logging.getLogger(__name__)
 
 
 def _check_one_budget(lst_path, budgetkey, max_pct, label):
-    """Raise if the largest absolute percent discrepancy in one MODFLOW listing exceeds ``max_pct``."""
+    """Check both incremental and cumulative discrepancies against ``max_pct``."""
     dfs = flopy.utils.Mf6ListBudget(lst_path, budgetkey=budgetkey).get_dataframes()
     if dfs is None:
         msg = f"Could not parse a MODFLOW budget from {lst_path}"
         raise RuntimeError(msg)
-    disc = float(dfs[0]["PERCENT_DISCREPANCY"].abs().max())
+    disc = float(pd.concat([df["PERCENT_DISCREPANCY"] for df in dfs]).abs().max())
     logger.info("Max %s budget discrepancy: %.3f%%", label, disc)
     if disc >= max_pct:
         msg = f"{label} mass-balance discrepancy too large: {disc:.2f}%"
@@ -45,7 +45,8 @@ def check_budget_discrepancy(ws, model_name, *, transport=True, max_gwf_pct=1.0,
     transport : bool, optional
         Also check the transport (GWT) mass budget. Default is True.
     max_gwf_pct, max_gwt_pct : float, optional
-        Maximum allowed absolute percent discrepancy for flow and transport.
+        Thresholds for absolute percent discrepancies in the incremental and cumulative
+        budgets for flow and transport, respectively.
 
     Raises
     ------
