@@ -173,6 +173,17 @@ def test_check_budget_real_listing(tmp_path, pct_disc, max_gwf_pct, expect_raise
         run()
 
 
+@pytest.mark.parametrize("transport", [False, True])
+def test_check_budget_cumulative_discrepancy(tmp_path, transport):
+    """A below-limit incremental discrepancy must not hide a cumulative failure."""
+    write_mf6_listing(tmp_path / "test.lst", 0.0, cumulative_pct_disc=0.0 if transport else -1.0)
+    if transport:
+        write_mf6_listing(tmp_path / "test_gwt.lst", 0.0, "MASS BUDGET FOR ENTIRE MODEL", cumulative_pct_disc=-2.0)
+    expected = "transport" if transport else "GWF"
+    with pytest.raises(RuntimeError, match=f"{expected} mass-balance discrepancy too large"):
+        pp.check_budget_discrepancy(str(tmp_path), "test", transport=transport)
+
+
 def test_check_budget_unparsable_listing(tmp_path):
     """A listing flopy cannot parse raises rather than silently passing the guard."""
     (tmp_path / "test.lst").write_text("this is not a MODFLOW listing\n")
