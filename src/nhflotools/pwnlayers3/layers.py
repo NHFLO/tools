@@ -144,7 +144,7 @@ def get_pwn_layer_model(
         is True, also contains ``cat_botm``, ``cat_kh``, ``cat_kv``,
         ``botm_pwn``, ``botm_method``, ``kh_method``, and ``kv_method``.
     """
-    if (ds_regis.layer != nlmod.read.regis.get_layer_names()).any():
+    if not np.array_equal(ds_regis.layer.values, nlmod.read.regis.get_layer_names()):
         msg = "All REGIS layers should be present in `ds_regis`. Use `get_regis(.., remove_nan_layers=False)`."
         raise ValueError(msg)
 
@@ -229,7 +229,7 @@ def get_pwn_layer_model(
         "kv": layer_model_active["kv"],
         "botm": layer_model_active["botm"],
         "top": layer_model_active["top"],
-        "area": ds_regis.get("area", nlmod.dims.get_area(ds_regis)),
+        "area": ds_regis["area"] if "area" in ds_regis else nlmod.dims.get_area(ds_regis),
         "xv": ds_regis["xv"],
         "yv": ds_regis["yv"],
         "icvert": ds_regis["icvert"],
