@@ -5,6 +5,8 @@ two divergent copies), thickness telescoping, the zero-thickness guard, the in-p
 griddata fill, and the REGIS/PWN merge that splits, routes and interpolates layers.
 """
 
+from unittest.mock import Mock
+
 import geopandas as gpd
 import nlmod
 import numpy as np
@@ -411,7 +413,7 @@ def test_get_kv_uses_harmonic_area_weighting_and_anisotropy(tmp_path):
 _MASKED_NHDZ, _MASKED_BERGEN = [0, 1, 4, 5], [8, 9, 12, 13]
 _TRANSITION_CELLS, _REGIS_CELLS = [2, 6, 10, 14], [3, 7, 11, 15]
 _REGIS_LAYERS = ["mv", "A", "B", "C", "D", "E"]
-_KOPPELTABEL_GROUPS = [("A", 4), ("B", 4), ("C", 4), ("D", 2)]
+_KOPPELTABEL_GROUPS = [("A", 4), ("B", 4), ("C", 4), ("D", 4)]
 # Layer k of the PWN model has its bottom at -2*(k+1) minus a x/200 tilt, so every PWN layer
 # is exactly 2 m thick and linear interpolation of the source points is exact.
 _PWN_BASE_BOTM = -2.0 * (np.arange(len(PWN_LAYER_NAMES)) + 1.0)
@@ -427,7 +429,7 @@ def _write_pwn_data_tree(path):
     botm_columns = {name: _PWN_BASE_BOTM[i] - xs / 200.0 for i, name in enumerate(PWN_LAYER_NAMES)}
     gpd.GeoDataFrame(botm_columns, geometry=points, crs=_CRS).to_file(path / "botm" / "botm.geojson", driver="GeoJSON")
 
-    for unit in ["11", "12", "13", "21", "22", "31", "32"]:
+    for unit in ["11", "12", "13", "21A", "21", "22", "31", "32"]:
         (path / "boundaries" / f"S{unit}").mkdir(parents=True, exist_ok=True)
         gpd.GeoDataFrame(geometry=[box(-1.0, -1.0, 201.0, 401.0)], crs=_CRS).to_file(
             path / "boundaries" / f"S{unit}" / f"S{unit}.geojson", driver="GeoJSON"
@@ -465,12 +467,13 @@ def _expected_pwn_kh(in_nhdz):
     return np.array([
         _K_VALUE
         if name.startswith("W")
-        else (kh_from_c if name in {"S11", "S32"} else (_KD_VALUE / d if in_nhdz else kh_from_c))
+        else (kh_from_c if name in {"S11", "S21A", "S32"} else (_KD_VALUE / d if in_nhdz else kh_from_c))
         for name in PWN_LAYER_NAMES
     ])
 
 
-def test_get_pwn_layer_model_offline_known_answers(tmp_path, monkeypatch):
+@pytest.mark.parametrize("has_area", [True, False])
+def test_get_pwn_layer_model_offline_known_answers(tmp_path, monkeypatch, has_area):
     """The merged model carries the PWN values, in koppeltabel order, everywhere PWN is valid.
 
     ``nlmod.read.regis.get_layer_names`` is patched because it opens an OPeNDAP endpoint when
@@ -479,6 +482,11 @@ def test_get_pwn_layer_model_offline_known_answers(tmp_path, monkeypatch):
     monkeypatch.setattr(nlmod.read.regis, "get_layer_names", lambda: pd.Index(_REGIS_LAYERS, name="layer"))
     _write_pwn_data_tree(tmp_path)
     ds_regis, top, koppeltabel = _regis_input()
+    expected_area = ds_regis["area"]
+    if not has_area:
+        ds_regis = ds_regis.drop_vars("area")
+    get_area = Mock(wraps=nlmod.dims.get_area)
+    monkeypatch.setattr(nlmod.dims, "get_area", get_area)
     fname_koppeltabel = tmp_path / "koppeltabel.csv"
     koppeltabel.to_csv(fname_koppeltabel)
 
@@ -492,7 +500,7 @@ def test_get_pwn_layer_model_offline_known_answers(tmp_path, monkeypatch):
         return_diagnostics=True,
     )
 
-    # Split names follow the koppeltabel: A splits into 4, ..., D into 2, E stays uncoupled.
+    # Split names follow the koppeltabel: A through D each split into 4, E stays uncoupled.
     expected_layers = [f"{g}_{i + 1}" for g, n in _KOPPELTABEL_GROUPS for i in range(n)] + ["E"]
     assert list(out.layer.values) == expected_layers
 
@@ -536,8 +544,11 @@ def test_get_pwn_layer_model_offline_known_answers(tmp_path, monkeypatch):
     assert (out["botm"].diff(dim="layer") <= 0.0).all()
     assert (out["botm"] <= out["top"]).all()
     np.testing.assert_array_equal(out["top"].values, top.values)
-    # Values passthrough only: layers.py evaluates the get_area default eagerly (issue #61).
-    np.testing.assert_array_equal(out["area"].values, ds_regis["area"].values)
+    np.testing.assert_array_equal(out["area"].values, expected_area.values)
+    if has_area:
+        get_area.assert_not_called()
+    else:
+        get_area.assert_called_once_with(ds_regis)
 
     # The plot module ticks its colourbars off these attributes, and every code that actually
     # occurs must be declared.  Seeing 1/2/4/5 also proves all three kh branches ran.
@@ -567,11 +578,6 @@ def test_get_pwn_layer_model_rejects_nan_top_and_wrong_regis_layers(bad, match, 
         get_pwn_layer_model(ds_regis=ds_regis, data_path_2024=None, fname_koppeltabel=None, top=top)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The guard compares layer names elementwise, so a missing layer raises pandas' "
-    "'Lengths must match to compare' before the actionable message is reached. NHFLO/tools#65",
-)
 def test_get_pwn_layer_model_reports_a_missing_regis_layer(monkeypatch):
     """A dropped REGIS layer must be reported with the message that names the fix.
 
