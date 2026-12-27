@@ -2,6 +2,7 @@
 
 import logging
 
+import flopy
 import geopandas as gpd
 import numpy as np
 import pytest
@@ -182,6 +183,26 @@ def test_riv_ssm_registration_is_transport_gated_and_idempotent(tmp_path, transp
         assert ds.attrs["ssm_sources"] == [riv.package_name]
     else:
         assert "ssm_sources" not in ds.attrs
+
+
+@pytest.mark.parametrize("transport", [0, 1])
+def test_riv_rejects_second_panden_package_on_same_model(tmp_path, transport):
+    """A lake can coexist with the ponds, but adding the ponds twice doubles conductance."""
+    ds = make_rect_vertex_ds(transport=transport)
+    ds, gwf = make_gwf_disv(ds, tmp_path / "model")
+    lake = flopy.mf6.ModflowGwfriv(gwf, pname="riv_lake")
+    path = _write_panden_shp(tmp_path, [box(10, 110, 60, 160)], ["ICAS-noord"])
+    ponds = riv_from_oppervlakte_pwn(ds, gwf, data_path_panden=path)
+    coverage = ds["panden_coverage"].copy()
+
+    # A different footprint would also overwrite the recharge mask before raising.
+    _write_panden_shp(tmp_path, [box(110, 110, 160, 160)], ["ICAS-noord"])
+    with pytest.raises(ValueError, match="panden"):
+        riv_from_oppervlakte_pwn(ds, gwf, data_path_panden=path)
+
+    assert gwf.get_package("riv", type_only=True) == [lake, ponds]
+    assert ds["panden_coverage"].identical(coverage)
+    assert ds.attrs.get("ssm_sources", []) == ([ponds.package_name] if transport else [])
 
 
 def test_riv_stores_panden_coverage(tmp_path, panden_ds_gwf):
